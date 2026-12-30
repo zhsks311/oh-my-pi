@@ -117,6 +117,8 @@ export interface SettingsCallbacks {
 	/** The native status bar for the preview (a Tern terminal docks it). */
 	describeStatusLinePreview?(): JSXNode;
 	onPluginsChanged?(): void | Promise<void>;
+	/** The paste key in an open text field: the host reads the clipboard and delivers its text through the window's paste, resolving whether it did. */
+	onPasteClipboard?(): Promise<boolean>;
 	onCancel(): void;
 }
 
@@ -882,6 +884,20 @@ export function SettingsWindow(props: {
 
 	// ── Keys ────────────────────────────────────────────────────────────
 
+	/** The text field a paste key asked to fill, while the host reads the clipboard: its text lands in that field as it stood, or nowhere. */
+	let pasteTarget: Editing | undefined;
+
+	const pasteClipboard = (open: Editing): void => {
+		const read = callbacks.onPasteClipboard;
+		// One read at a time: Escape frees the host's held keys while its read runs on.
+		if (!read || pasteTarget) return;
+		pasteTarget = open;
+		const settle = (): void => {
+			pasteTarget = undefined;
+		};
+		void read().then(settle, settle);
+	};
+
 	/** A paste: into an open text field at its caret, else into the search query (one line). */
 	const onPaste = (paste: PasteEvent): boolean => {
 		const text = paste.text.replace(/[\r\n]+/g, "");
@@ -890,6 +906,7 @@ export function SettingsWindow(props: {
 			cursor: line.cursor + text.length,
 		});
 		const open = editing();
+		if (pasteTarget && open !== pasteTarget) return true;
 		if (open?.kind === "text") {
 			editing.set({ kind: "text", row: open.row, line: insert(open.line) });
 			return true;
@@ -906,6 +923,7 @@ export function SettingsWindow(props: {
 		if (open?.kind === "text") {
 			if (nav === "escape") closeEditor();
 			else if (getKeybindings().matches(key, "tui.input.submit")) submitText(open);
+			else if (getKeybindings().matches(key, "app.clipboard.pasteImage")) pasteClipboard(open);
 			else {
 				const line = editLine(open.line, key);
 				if (line) editing.set({ kind: "text", row: open.row, line });

@@ -3,7 +3,10 @@ import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
 import { cfgHindsightApiToken } from "@oh-my-pi/pi-coding-agent/hindsight/settings";
 import { cfgMemoryBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/settings";
+import { bubbleEvent, pathTo } from "@oh-my-pi/pi-tui/dispatch";
 import type { TestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
+import type { TspPrefsProps } from "@oh-my-pi/pi-wire";
+import { findKind } from "../../helpers/overlay-terminal";
 import { settingsScreen, setupSettingsWindow } from "../../helpers/settings-window";
 import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 
@@ -28,6 +31,17 @@ function banner(term: TestTerminal): string {
 			.split("\n")
 			.find(line => /\d+ match/.test(line)) ?? ""
 	);
+}
+
+/** The row the window has open for editing, as its native node reports it. */
+function editingRow(term: TestTerminal): string | undefined {
+	return (findKind(term.surface.layer()[0]!, "prefs")!.props() as TspPrefsProps).editing?.row;
+}
+
+/** A Tern-native event on the token row: a click arrives as `select`, opening the row as `activate`. The host holds neither during a clipboard read. */
+function tokenRowEvent(term: TestTerminal, type: "select" | "activate"): void {
+	const layers = term.surface.layer();
+	bubbleEvent(pathTo(layers, findKind(layers[0]!, "prefs")!), { type, key: "prefs", item: cfgHindsightApiToken.id });
 }
 
 describe("settings memory page and search", () => {
@@ -81,6 +95,90 @@ describe("settings memory page and search", () => {
 		expect(cfgHindsightApiToken.get(settings)).toBe("test-token-123");
 		expect(loadHindsightConfig(settings).hindsightApiToken).toBe("test-token-123");
 		expect(settingsScreen(comp)).not.toContain("test-token-123");
+	});
+
+	it("saves a Hindsight API token pasted with the clipboard paste key", async () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		let pending: Promise<boolean> | undefined;
+		const term: TestTerminal = mountSettingsWindow({
+			callbacks: {
+				onPasteClipboard: () =>
+					(pending = Promise.resolve().then(() => {
+						term.paste("pasted-token-456");
+						return true;
+					})),
+			},
+		});
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		await pending;
+		term.press("enter");
+
+		expect(cfgHindsightApiToken.get(settings)).toBe("pasted-token-456");
+	});
+
+	it("drops a clipboard paste that lands after a Tern click closed its field", () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		const stillReading = Promise.withResolvers<boolean>().promise;
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: () => stillReading } });
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		tokenRowEvent(term, "select");
+		expect(editingRow(term)).toBeUndefined();
+
+		term.paste("late-secret-789");
+
+		expect(settingsScreen(term)).not.toContain("late-secret-789");
+	});
+
+	it("drops a clipboard paste that lands after its field was closed and opened again", () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		cfgHindsightApiToken.set(settings, "saved-secret-token");
+		const stillReading = Promise.withResolvers<boolean>().promise;
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: () => stillReading } });
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		tokenRowEvent(term, "select");
+		tokenRowEvent(term, "activate");
+		expect(editingRow(term)).toBe(cfgHindsightApiToken.id);
+
+		term.paste("late-secret-789");
+		term.press("enter");
+
+		expect(cfgHindsightApiToken.get(settings)).toBe("saved-secret-token");
+	});
+
+	it("pastes once when the paste key repeats before its clipboard read ends", async () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		const reads: PromiseWithResolvers<boolean>[] = [];
+		const term = mountSettingsWindow({
+			callbacks: {
+				onPasteClipboard: () => {
+					const read = Promise.withResolvers<boolean>();
+					reads.push(read);
+					return read.promise;
+				},
+			},
+		});
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		term.press("ctrl+v");
+		for (const read of reads) {
+			term.paste("token-1");
+			read.resolve(true);
+		}
+		await Promise.all(reads.map(read => read.promise));
+		term.press("enter");
+
+		expect(cfgHindsightApiToken.get(settings)).toBe("token-1");
 	});
 
 	it("clears the global settings search on Escape before closing the selector", () => {
