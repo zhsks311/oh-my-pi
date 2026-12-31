@@ -171,6 +171,7 @@ describe("settings memory page and search", () => {
 		term.press("enter");
 		term.press("ctrl+v");
 		term.press("ctrl+v");
+		expect(reads).toHaveLength(1);
 		for (const read of reads) {
 			term.paste("token-1");
 			read.resolve(true);
