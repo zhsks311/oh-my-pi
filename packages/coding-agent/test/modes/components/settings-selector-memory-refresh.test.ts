@@ -44,6 +44,21 @@ function tokenRowEvent(term: TestTerminal, type: "select" | "activate"): void {
 	bubbleEvent(pathTo(layers, findKind(layers[0]!, "prefs")!), { type, key: "prefs", item: cfgHindsightApiToken.id });
 }
 
+/** A host whose clipboard reads end when the test delivers them: like the real one, it pastes a read's text only while the window still accepts it. */
+function clipboardHost() {
+	const reads: (() => boolean)[] = [];
+	return {
+		read: (accepts: () => boolean): void => {
+			reads.push(accepts);
+		},
+		/** End every pending read with `text` on the clipboard, oldest first. */
+		deliver(term: TestTerminal, text: string): void {
+			if (reads.length === 0) throw new Error("No clipboard read is pending");
+			for (const accepts of reads.splice(0)) if (accepts()) term.paste(text);
+		},
+	};
+}
+
 describe("settings memory page and search", () => {
 	it("reveals and hides condition-gated Hindsight rows the moment memory.backend changes via the submenu", () => {
 		cfgMemoryBackend.set(settings, "off");
@@ -97,23 +112,15 @@ describe("settings memory page and search", () => {
 		expect(settingsScreen(comp)).not.toContain("test-token-123");
 	});
 
-	it("saves a Hindsight API token pasted with the clipboard paste key", async () => {
+	it("saves a Hindsight API token pasted with the clipboard paste key", () => {
 		cfgMemoryBackend.set(settings, "hindsight");
-		let pending: Promise<boolean> | undefined;
-		const term: TestTerminal = mountSettingsWindow({
-			callbacks: {
-				onPasteClipboard: () =>
-					(pending = Promise.resolve().then(() => {
-						term.paste("pasted-token-456");
-						return true;
-					})),
-			},
-		});
+		const host = clipboardHost();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
 
 		term.type("hindsight api token");
 		term.press("enter");
 		term.press("ctrl+v");
-		await pending;
+		host.deliver(term, "pasted-token-456");
 		term.press("enter");
 
 		expect(cfgHindsightApiToken.get(settings)).toBe("pasted-token-456");
@@ -121,8 +128,8 @@ describe("settings memory page and search", () => {
 
 	it("drops a clipboard paste that lands after a Tern click closed its field", () => {
 		cfgMemoryBackend.set(settings, "hindsight");
-		const stillReading = Promise.withResolvers<boolean>().promise;
-		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: () => stillReading } });
+		const host = clipboardHost();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
 
 		term.type("hindsight api token");
 		term.press("enter");
@@ -130,7 +137,7 @@ describe("settings memory page and search", () => {
 		tokenRowEvent(term, "select");
 		expect(editingRow(term)).toBeUndefined();
 
-		term.paste("late-secret-789");
+		host.deliver(term, "late-secret-789");
 
 		expect(settingsScreen(term)).not.toContain("late-secret-789");
 	});
@@ -138,8 +145,8 @@ describe("settings memory page and search", () => {
 	it("drops a clipboard paste that lands after its field was closed and opened again", () => {
 		cfgMemoryBackend.set(settings, "hindsight");
 		cfgHindsightApiToken.set(settings, "saved-secret-token");
-		const stillReading = Promise.withResolvers<boolean>().promise;
-		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: () => stillReading } });
+		const host = clipboardHost();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
 
 		term.type("hindsight api token");
 		term.press("enter");
@@ -148,38 +155,42 @@ describe("settings memory page and search", () => {
 		tokenRowEvent(term, "activate");
 		expect(editingRow(term)).toBe(cfgHindsightApiToken.id);
 
-		term.paste("late-secret-789");
+		host.deliver(term, "late-secret-789");
 		term.press("enter");
 
 		expect(cfgHindsightApiToken.get(settings)).toBe("saved-secret-token");
 	});
 
-	it("pastes once when the paste key repeats before its clipboard read ends", async () => {
+	it("pastes once when the paste key repeats before its clipboard read ends", () => {
 		cfgMemoryBackend.set(settings, "hindsight");
-		const reads: PromiseWithResolvers<boolean>[] = [];
-		const term = mountSettingsWindow({
-			callbacks: {
-				onPasteClipboard: () => {
-					const read = Promise.withResolvers<boolean>();
-					reads.push(read);
-					return read.promise;
-				},
-			},
-		});
+		const host = clipboardHost();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
 
 		term.type("hindsight api token");
 		term.press("enter");
 		term.press("ctrl+v");
 		term.press("ctrl+v");
-		expect(reads).toHaveLength(1);
-		for (const read of reads) {
-			term.paste("token-1");
-			read.resolve(true);
-		}
-		await Promise.all(reads.map(read => read.promise));
+		host.deliver(term, "token-1");
 		term.press("enter");
 
 		expect(cfgHindsightApiToken.get(settings)).toBe("token-1");
+	});
+
+	it("keeps a terminal paste made while a clipboard read is still pending", () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		const host = clipboardHost();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		// Escape freed the host's held input while its read ran on, so typing and a terminal paste reach the window first.
+		term.press("x");
+		term.paste("fresh-token");
+		host.deliver(term, "stale-token");
+		term.press("enter");
+
+		expect(cfgHindsightApiToken.get(settings)).toBe("xfresh-token");
 	});
 
 	it("clears the global settings search on Escape before closing the selector", () => {
