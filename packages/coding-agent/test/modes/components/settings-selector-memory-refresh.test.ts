@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, vi } from "bun:test";
 import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
 import { cfgHindsightApiToken } from "@oh-my-pi/pi-coding-agent/hindsight/settings";
@@ -161,7 +161,7 @@ describe("settings memory page and search", () => {
 		expect(cfgHindsightApiToken.get(settings)).toBe("saved-secret-token");
 	});
 
-	it("pastes once when the paste key repeats before its clipboard read ends", () => {
+	it("pastes once when a second paste key overlaps a pending clipboard read", () => {
 		cfgMemoryBackend.set(settings, "hindsight");
 		const host = clipboardHost();
 		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: host.read } });
@@ -174,6 +174,19 @@ describe("settings memory page and search", () => {
 		term.press("enter");
 
 		expect(cfgHindsightApiToken.get(settings)).toBe("token-1");
+	});
+
+	it("asks the host for the clipboard once while the paste key is held down", () => {
+		cfgMemoryBackend.set(settings, "hindsight");
+		const read = vi.fn();
+		const term = mountSettingsWindow({ callbacks: { onPasteClipboard: read } });
+
+		term.type("hindsight api token");
+		term.press("enter");
+		term.press("ctrl+v");
+		term.press("ctrl+v", { kind: "repeat" });
+
+		expect(read).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps a terminal paste made while a clipboard read is still pending", () => {
